@@ -1,6 +1,6 @@
 import "server-only";
 
-import { chunkProjectDocument } from "./chunks";
+import { chunkProjectDocument, contextualChunkText } from "./chunks";
 import {
   createKnowledgeClient,
   EMBEDDING_DIMENSION,
@@ -56,7 +56,7 @@ async function indexProjectDocument(
     throw new KnowledgeIndexingError("This Project Document does not contain indexable text. Upload a replacement with readable content.", false);
   }
 
-  const embeddings = await Promise.all(chunks.map((chunk) => embedProjectDocumentPassage(chunk.text, geminiApiKey)));
+  const embeddings = await Promise.all(chunks.map((chunk) => embedProjectDocumentPassage(contextualChunkText(chunk.headingPath, chunk.text), geminiApiKey)));
   const completedChunks = chunks.map((chunk, ordinal) => ({
     ordinal,
     text: chunk.text,

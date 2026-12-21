@@ -166,6 +166,7 @@ describe("Portfolio Assistant question API", () => {
     const answerPrompt = JSON.stringify(requests[1].body);
     expect(answerPrompt).toContain("source-1");
     expect(answerPrompt).toContain("Atlas deployments happen on Fridays.");
+    expect(answerPrompt).toContain("Atlas / Launch\\n\\nAtlas deployments happen on Fridays.");
     expect(answerPrompt).not.toContain("chunk-ready-1");
     expect(answerPrompt).not.toContain("non-ready passage");
   });
