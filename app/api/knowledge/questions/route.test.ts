@@ -225,6 +225,80 @@ describe("Portfolio Assistant question API", () => {
     }));
   }
 
+  it("writes one privacy-safe Request Trace per question with stage timings and token usage", async () => {
+    readyChunk();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes(":embedContent")) {
+        return Response.json({ embedding: { values: Array.from({ length: 768 }, (_, index) => index === 0 ? 1 : 0) } });
+      }
+      return Response.json({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ outcome: "answered", paragraphs: [{ text: "Atlas deploys on Fridays.", chunkIds: ["source-1"] }] }) }] } }],
+        usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 30, thoughtsTokenCount: 2, totalTokenCount: 152 }
+      });
+    }));
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const response = await ask("When does Atlas deploy?");
+      const body = await response.json() as { responseId: string };
+
+      expect(response.status).toBe(200);
+      const lines = info.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('"type":"streamwise.trace"'));
+      expect(lines).toHaveLength(1);
+      const trace = JSON.parse(lines[0]) as Record<string, unknown> & { stages: Array<{ name: string; ok: boolean }> };
+      expect(trace).toMatchObject({
+        route: "/api/knowledge/questions",
+        outcome: "answered",
+        http_status: 200,
+        error_code: null,
+        response_id: body.responseId,
+        served_model: "gemini-3.5-flash-lite",
+        fallback_used: false,
+        embedding_calls: 1,
+        input_tokens: 120,
+        output_tokens: 30,
+        thought_tokens: 2,
+        estimated_cost_usd: null,
+        degraded_search: false,
+        matched_chunks: 1,
+        selected_chunks: 1,
+        selected_documents: ["atlas.md"]
+      });
+      expect(trace.trace_id).toEqual(expect.any(String));
+      expect(trace.stages.map(({ name, ok }) => [name, ok])).toEqual([
+        ["knowledge_check", true],
+        ["allowance", true],
+        ["embed", true],
+        ["retrieve", true],
+        ["generate", true]
+      ]);
+      expect(lines[0]).not.toContain("When does Atlas deploy");
+      expect(lines[0]).not.toContain("Atlas deployments happen on Fridays.");
+      expect(lines[0]).not.toContain("Atlas deploys on Fridays.");
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it("traces a failed answer generation by error code", async () => {
+    readyChunk();
+    stubGeminiAnswer({}, 503);
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await ask();
+
+      expect(response.status).toBe(503);
+      const line = info.mock.calls.map(([value]) => String(value)).find((value) => value.includes('"type":"streamwise.trace"'));
+      const trace = JSON.parse(String(line)) as Record<string, unknown> & { stages: Array<{ name: string; ok: boolean; errorCode?: string }> };
+      expect(trace).toMatchObject({ outcome: "error", http_status: 503, error_code: "gemini_unavailable", served_model: null });
+      expect(trace.stages.at(-1)).toMatchObject({ name: "generate", ok: false, errorCode: "gemini_unavailable" });
+      expect(String(line)).not.toContain("provider failure");
+    } finally {
+      info.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   it("returns Insufficient Evidence without answer text or Source References", async () => {
     readyChunk();
     stubGeminiAnswer({ outcome: "insufficient_evidence", paragraphs: [] });

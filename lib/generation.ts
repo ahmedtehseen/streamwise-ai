@@ -1,3 +1,5 @@
+import { currentTrace } from "./observability/trace";
+
 export const PRIMARY_GENERATION_MODEL = "gemini-3.5-flash-lite";
 export const SECONDARY_GENERATION_MODEL = "gemini-3.1-flash-lite";
 
@@ -140,19 +142,31 @@ export async function requestGeneration(
     signal
   };
 
+  const attempt = async (model: string) => {
+    const start = performance.now();
+    let httpStatus: number | null = null;
+    try {
+      const response = await fetch(generationUrl(model, operation), init);
+      httpStatus = response.status;
+      return response;
+    } finally {
+      currentTrace()?.generationAttempt({ model, httpStatus, ms: Math.round(performance.now() - start) });
+    }
+  };
+
   try {
-    let primary = await fetch(generationUrl(PRIMARY_GENERATION_MODEL, operation), init);
+    let primary = await attempt(PRIMARY_GENERATION_MODEL);
     let primaryQuotaKind = await quotaKind(primary);
 
     if (primaryQuotaKind === "short_window") {
       await waitForShortWindowRetry(signal);
-      primary = await fetch(generationUrl(PRIMARY_GENERATION_MODEL, operation), init);
+      primary = await attempt(PRIMARY_GENERATION_MODEL);
       primaryQuotaKind = await quotaKind(primary);
     }
 
     if (primaryQuotaKind !== "daily") return primary;
 
-    const secondary = await fetch(generationUrl(SECONDARY_GENERATION_MODEL, operation), init);
+    const secondary = await attempt(SECONDARY_GENERATION_MODEL);
     if (await quotaKind(secondary) === "daily") throw new GenerationUnavailableError();
     return secondary;
   } catch (error) {

@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 import { GenerationCancelledError, GenerationTimeoutError, GenerationUnavailableError } from "../generation";
 import { admitPublicAction } from "../public-allowance";
+import { currentTrace, emitTrace, RequestTrace, runWithTrace, type TraceStore, untimed } from "../observability/trace";
 import { issueAnswerResponseIdentity } from "./answer-flags";
 import { contextualChunkText } from "./chunks";
 import {
@@ -76,10 +77,53 @@ function flaggableAnswer(
   return { ok: true, value: { ...response, ...issueAnswerResponseIdentity(question, response) } };
 }
 
+/**
+ * Public entry point: runs one question inside a Request Trace, then writes the
+ * trace (see lib/observability/trace.ts and docs/observability/tracing.md).
+ */
 export async function askPortfolioAssistant(input: {
   question: string;
   request: Request;
 }): Promise<PortfolioAssistantResult> {
+  const trace = new RequestTrace(traceRoute(input.request));
+  const result = await runWithTrace(trace, () => askPortfolioAssistantInTrace(input));
+  trace.finish(result.ok
+    ? { outcome: result.value.outcome, httpStatus: 200, responseId: result.value.responseId }
+    : { outcome: "error", httpStatus: result.status, errorCode: result.error.code ?? result.error.limitedBy ?? `http_${result.status}` });
+  await emitTrace(trace.record(), traceStore());
+  return result;
+}
+
+function traceRoute(request: Request) {
+  try {
+    return new URL(request.url).pathname;
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * Saving traces to the assistant_traces table is opt-in with
+ * STREAMWISE_TRACE_STORE=supabase, so deploying this before the migration
+ * is applied only writes log lines.
+ */
+function traceStore(): TraceStore | undefined {
+  if (process.env.STREAMWISE_TRACE_STORE !== "supabase") return undefined;
+  let configuration: ReturnType<typeof knowledgeConfiguration>;
+  try {
+    configuration = knowledgeConfiguration();
+  } catch {
+    return undefined;
+  }
+  const client = createKnowledgeClient(configuration.supabaseUrl, configuration.serviceRoleKey);
+  return (record) => client.from("assistant_traces").insert(record);
+}
+
+async function askPortfolioAssistantInTrace(input: {
+  question: string;
+  request: Request;
+}): Promise<PortfolioAssistantResult> {
+  const trace = currentTrace();
   let configuration: ReturnType<typeof knowledgeConfiguration>;
   try {
     configuration = knowledgeConfiguration();
@@ -99,10 +143,11 @@ export async function askPortfolioAssistant(input: {
   if (process.env.NODE_ENV !== "test" && cachedReadyDocumentCount && now - cachedReadyDocumentCount.timestamp < COUNT_CACHE_TTL_MS) {
     count = cachedReadyDocumentCount.count;
   } else {
-    const countResponse = await client
+    const countDocuments = () => client
       .from("project_documents")
       .select("*", { count: "exact", head: true })
       .eq("status", "ready");
+    const countResponse = trace ? await trace.stage("knowledge_check", countDocuments) : await untimed(countDocuments);
     count = countResponse.count;
     countError = countResponse.error;
     if (!countError && typeof count === "number" && count > 0) {
@@ -112,7 +157,10 @@ export async function askPortfolioAssistant(input: {
     }
   }
 
-  if (countError) return failure("The Knowledge Base could not be checked.", "database_unavailable", true, 503);
+  if (countError) {
+    trace?.failStage("knowledge_check", "database_unavailable");
+    return failure("The Knowledge Base could not be checked.", "database_unavailable", true, 503);
+  }
   if (!count) {
     return {
       ok: false,
@@ -121,7 +169,9 @@ export async function askPortfolioAssistant(input: {
     };
   }
 
-  const allowanceResponse = await admitPublicAction(input.request);
+  const allowanceResponse = trace
+    ? await trace.stage("allowance", () => admitPublicAction(input.request))
+    : await untimed(() => admitPublicAction(input.request));
   if (allowanceResponse) {
     const error = await allowanceResponse.json() as PortfolioAssistantFailure;
     const retryAfter = allowanceResponse.headers.get("Retry-After");
@@ -158,18 +208,21 @@ export async function answerPortfolioQuestion(
   client: KnowledgeClient,
   trace?: PortfolioPipelineTrace
 ): Promise<PortfolioAssistantResult> {
+  const requestTrace = currentTrace();
+  const timed = <T,>(name: string, fn: () => PromiseLike<T>): Promise<T> => (requestTrace ? requestTrace.stage(name, fn) : untimed(fn));
   try {
     const question = rawQuestion.trim();
     const searchKeywords = extractSearchKeywords(question);
     let degradedSearch = false;
     let queryEmbedding: number[] | null = null;
     try {
-      queryEmbedding = await embedProjectQuestion(question, configuration.geminiApiKey);
+      queryEmbedding = await timed("embed", () => embedProjectQuestion(question, configuration.geminiApiKey));
     } catch (error) {
       if (!(error instanceof KnowledgeError) || !error.retryable) throw error;
       degradedSearch = true;
     }
 
+    const retrievalStart = performance.now();
     let rpcResult;
     if (degradedSearch) {
       rpcResult = await client.rpc("match_ready_document_chunks_full_text", {
@@ -196,6 +249,7 @@ export async function answerPortfolioQuestion(
     }
 
     const { data, error: matchError } = rpcResult;
+    requestTrace?.timedStage("retrieve", performance.now() - retrievalStart, matchError ? "retrieval_unavailable" : undefined);
     if (matchError) return failure("The Knowledge Base could not be searched.", "retrieval_unavailable", true, 503);
     const matchedChunks = z.array(matchedChunkSchema).parse(data);
     if (trace) {
@@ -206,6 +260,12 @@ export async function answerPortfolioQuestion(
     const relevantChunks = matchedChunks.filter(
       (chunk) => (!degradedSearch && chunk.cosine_distance <= KNOWLEDGE_DISTANCE_THRESHOLD) || (chunk.fts_rank && chunk.fts_rank > 0)
     );
+    requestTrace?.retrieval({
+      degradedSearch,
+      matchedChunks: matchedChunks.length,
+      selectedChunks: Math.min(relevantChunks.length, 5),
+      selectedDocuments: relevantChunks.slice(0, 5).map((chunk) => chunk.document_name)
+    });
     if (relevantChunks.length === 0) {
       return flaggableAnswer(question, {
         outcome: "insufficient_evidence",
@@ -220,7 +280,7 @@ export async function answerPortfolioQuestion(
       id: `source-${index + 1}`,
       text: contextualChunkText(chunk.heading_path, chunk.text)
     }));
-    const answer = await generateGroundedAnswer(question, evidence, configuration.geminiApiKey);
+    const answer = await timed("generate", () => generateGroundedAnswer(question, evidence, configuration.geminiApiKey));
     if (answer.outcome === "insufficient_evidence") {
       return flaggableAnswer(question, {
         outcome: "insufficient_evidence",

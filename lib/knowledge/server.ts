@@ -2,7 +2,8 @@ import "server-only";
 
 import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { generationSignal, GenerationTimeoutError, providerErrorSummary, requestGeneration } from "../generation";
+import { generationSignal, GenerationTimeoutError, PRIMARY_GENERATION_MODEL, providerErrorSummary, requestGeneration } from "../generation";
+import { currentTrace, geminiTokenUsage } from "../observability/trace";
 
 export const KNOWLEDGE_BASE_ID = "00000000-0000-0000-0000-000000000001";
 export const EMBEDDING_MODEL = "gemini-embedding-2";
@@ -88,6 +89,7 @@ export const EMBEDDING_DEADLINE_MS = 15_000;
 
 async function requestEmbedding(value: string, apiKey: string, policy: EmbeddingErrorPolicy) {
   const { signal, classify } = generationSignal(EMBEDDING_DEADLINE_MS);
+  const started = performance.now();
   let response: Response;
   try {
     response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${EMBEDDING_MODEL}:embedContent`, {
@@ -105,6 +107,8 @@ async function requestEmbedding(value: string, apiKey: string, policy: Embedding
       throw new KnowledgeError("Gemini embedding took too long.", "gemini_timeout", true, 504);
     }
     throw classified;
+  } finally {
+    currentTrace()?.embeddingCall(Math.round(performance.now() - started));
   }
   if (!response.ok) {
     console.error("Gemini embedding failed:", await providerErrorSummary(response));
@@ -261,6 +265,11 @@ export async function generateGroundedAnswer(
     throw geminiFailure(response, "answer");
   }
   const payload = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+  const trace = currentTrace();
+  if (trace) {
+    const usage = geminiTokenUsage(trace.servedModel() ?? PRIMARY_GENERATION_MODEL, payload);
+    if (usage) trace.tokenUsage(usage);
+  }
   const text = payload.candidates?.[0]?.content?.parts?.[0]?.text;
   if (!text) throw new KnowledgeError("Gemini returned an invalid Grounded Answer.", "invalid_model_output", false, 502);
   try {
