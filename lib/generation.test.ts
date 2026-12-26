@@ -64,3 +64,41 @@ describe("providerErrorSummary", () => {
       .resolves.toEqual({ httpStatus: 502 });
   });
 });
+
+describe("requestGeneration server-error retry budget", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("does not retry server errors unless the caller opts in", async () => {
+    const provider = vi.fn().mockResolvedValue(new Response("unavailable", { status: 503 }));
+    vi.stubGlobal("fetch", provider);
+    const response = await requestGeneration("generateContent", "key", {});
+    expect(response.status).toBe(503);
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries the primary model once, then tries the secondary model once", async () => {
+    const provider = vi.fn().mockResolvedValue(new Response("unavailable", { status: 503 }));
+    vi.stubGlobal("fetch", provider);
+    const response = await requestGeneration("generateContent", "key", {}, { retryServerErrors: true });
+    expect(response.status).toBe(503);
+    expect(provider.mock.calls.map(([url]) => String(url).includes("gemini-3.5-flash-lite") ? "primary" : "secondary"))
+      .toEqual(["primary", "primary", "secondary"]);
+  });
+
+  it("stops retrying as soon as the primary model recovers", async () => {
+    const provider = vi.fn()
+      .mockResolvedValueOnce(new Response("bad gateway", { status: 502 }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", provider);
+    const response = await requestGeneration("generateContent", "key", {}, { retryServerErrors: true });
+    await expect(response.json()).resolves.toEqual({ ok: true });
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry client errors", async () => {
+    const provider = vi.fn().mockResolvedValue(new Response("bad request", { status: 400 }));
+    vi.stubGlobal("fetch", provider);
+    await requestGeneration("generateContent", "key", {}, { retryServerErrors: true });
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+});
