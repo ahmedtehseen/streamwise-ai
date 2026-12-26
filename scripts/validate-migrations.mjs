@@ -89,7 +89,10 @@ const requiredFragments = [
   "create or replace function public.retry_project_document_replacement",
   "create or replace function public.discard_project_document_replacement",
   "delete from public.project_documents where id = superseded_document_id",
-  "name = 'portfolio owner knowledge base'"
+  "name = 'portfolio owner knowledge base'",
+  "create table public.assistant_traces",
+  "alter table public.assistant_traces enable row level security",
+  "revoke all on table public.assistant_traces from public, anon, authenticated"
 ];
 
 for (const fragment of requiredFragments) {
