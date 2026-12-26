@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   CHUNK_OVERLAP_CHARACTERS,
   MAX_CHUNK_CHARACTERS,
-  chunkProjectDocument
+  chunkProjectDocument,
+  contextualChunkText
 } from "./chunks";
 
 describe("Project Document chunking", () => {
@@ -51,5 +52,25 @@ describe("Project Document chunking", () => {
         endLine: 10
       }
     ]);
+  });
+
+  it("prefixes chunk text with its heading path for embedding and evidence", () => {
+    const [chunk] = chunkProjectDocument([
+      "# Tehseen Ahmed",
+      "",
+      "### Principal Engineer & Founder — Digitaleap",
+      "",
+      "Karachi, Pakistan | Aug 2019 – Aug 2024"
+    ].join("\n"), true);
+
+    expect(chunk.text).toBe("Karachi, Pakistan | Aug 2019 – Aug 2024");
+    expect(contextualChunkText(chunk.headingPath, chunk.text)).toBe(
+      "Tehseen Ahmed / Principal Engineer & Founder — Digitaleap\n\nKarachi, Pakistan | Aug 2019 – Aug 2024"
+    );
+  });
+
+  it("leaves chunks without headings unchanged", () => {
+    expect(contextualChunkText([], "Release review starts at 14:00 UTC.")).toBe("Release review starts at 14:00 UTC.");
+    expect(contextualChunkText(["  ", ""], "Plain text.")).toBe("Plain text.");
   });
 });

@@ -117,3 +117,14 @@ function paragraphBlocks(text: string, markdown: boolean): Block[] {
 export function chunkProjectDocument(text: string, markdown: boolean) {
   return combineBlocks(paragraphBlocks(text, markdown));
 }
+
+/**
+ * Text used to embed a chunk and to show it to the model as evidence.
+ * Markdown headings are stored only in `headingPath`, so without this a chunk
+ * such as "Karachi, Pakistan | Aug 2019 – Aug 2024" loses the company or project
+ * it is about. The stored `text` stays unchanged for excerpts and line locators.
+ */
+export function contextualChunkText(headingPath: readonly string[], text: string) {
+  const header = headingPath.map((heading) => heading.trim()).filter(Boolean).join(" / ");
+  return header ? `${header}\n\n${text}` : text;
+}

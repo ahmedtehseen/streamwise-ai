@@ -4,6 +4,7 @@ import { z } from "zod";
 import { GenerationCancelledError, GenerationTimeoutError, GenerationUnavailableError } from "../generation";
 import { admitPublicAction } from "../public-allowance";
 import { issueAnswerResponseIdentity } from "./answer-flags";
+import { contextualChunkText } from "./chunks";
 import {
   createKnowledgeClient,
   EMBEDDING_DIMENSION,
@@ -215,7 +216,10 @@ export async function answerPortfolioQuestion(
 
     const selectedChunks = relevantChunks.slice(0, 5);
     if (trace) trace.selectedChunks = selectedChunks;
-    const evidence = selectedChunks.map((chunk, index) => ({ id: `source-${index + 1}`, text: chunk.text }));
+    const evidence = selectedChunks.map((chunk, index) => ({
+      id: `source-${index + 1}`,
+      text: contextualChunkText(chunk.heading_path, chunk.text)
+    }));
     const answer = await generateGroundedAnswer(question, evidence, configuration.geminiApiKey);
     if (answer.outcome === "insufficient_evidence") {
       return flaggableAnswer(question, {

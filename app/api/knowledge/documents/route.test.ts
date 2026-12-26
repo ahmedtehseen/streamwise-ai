@@ -195,6 +195,7 @@ describe("Knowledge Project Document API", () => {
     expect(database.completedChunks.every((chunk) => chunk.embedding_model === "gemini-embedding-2" && chunk.embedding_dimension === 768 && Array.isArray(chunk.embedding) && chunk.embedding.length === 768)).toBe(true);
     expect(embeddingRequests).toHaveLength(database.completedChunks.length);
     expect(embeddingRequests.every((body) => body.output_dimensionality === 768 && JSON.stringify(body).includes("Document: "))).toBe(true);
+    expect(embeddingRequests.some((body) => JSON.stringify(body).includes("Atlas / Launch\\n\\nDeploy on Fridays."))).toBe(true);
   });
 
   it("normalizes every stored Project Document embedding to unit length", async () => {
