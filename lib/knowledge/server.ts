@@ -259,7 +259,7 @@ export async function generateGroundedAnswer(
         thinkingBudget: 1
       }
     }
-  });
+  }, { retryServerErrors: true });
   if (!response.ok) {
     console.error("Gemini answer generation failed:", await providerErrorSummary(response));
     throw geminiFailure(response, "answer");

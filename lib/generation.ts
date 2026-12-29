@@ -37,7 +37,20 @@ export type GenerationOptions = {
   signal?: AbortSignal;
   /** Overrides the default deadline for this operation. */
   timeoutMs?: number;
+  /**
+   * Retry budget for provider server errors (408, 500, 502, 503, 504): one retry on the
+   * primary model after a short jittered wait, then one call to the secondary model.
+   * Adds at most two calls, all inside the same deadline. Off by default; only use it for
+   * calls whose request can safely be sent again, such as a non-streaming answer.
+   */
+  retryServerErrors?: boolean;
 };
+
+const RETRYABLE_SERVER_STATUSES = new Set([408, 500, 502, 503, 504]);
+
+function isRetryableServerError(response: Response) {
+  return RETRYABLE_SERVER_STATUSES.has(response.status);
+}
 
 /**
  * Builds one signal that fires on the caller's cancellation or the deadline, and a classifier
@@ -162,6 +175,13 @@ export async function requestGeneration(
       await waitForShortWindowRetry(signal);
       primary = await attempt(PRIMARY_GENERATION_MODEL);
       primaryQuotaKind = await quotaKind(primary);
+    }
+
+    if (options.retryServerErrors && primaryQuotaKind === null && isRetryableServerError(primary)) {
+      await waitForShortWindowRetry(signal);
+      primary = await attempt(PRIMARY_GENERATION_MODEL);
+      if (!isRetryableServerError(primary)) return primary;
+      return await attempt(SECONDARY_GENERATION_MODEL);
     }
 
     if (primaryQuotaKind !== "daily") return primary;
