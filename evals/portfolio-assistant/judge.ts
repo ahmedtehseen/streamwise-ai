@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { requestGeneration } from "../../lib/generation";
 
-export const JUDGE_PROMPT_VERSION = "groundedness-judge.v1";
+/**
+ * v2: the judge sees each cited passage with its heading path, the same text the
+ * answer model saw (PR 32). v1 saw the passage without headings, so it marked
+ * claims that named a company or project from the heading as unsupported.
+ */
+export const JUDGE_PROMPT_VERSION = "groundedness-judge.v2";
 
 const verdictSchema = z.object({
   verdict: z.enum(["supported", "partially_supported", "unsupported"]),

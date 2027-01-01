@@ -19,6 +19,7 @@ import { test, vi } from "vitest";
 import { PRIMARY_GENERATION_MODEL, SECONDARY_GENERATION_MODEL } from "../../lib/generation";
 import { createKnowledgeClient, EMBEDDING_MODEL, KNOWLEDGE_DISTANCE_THRESHOLD, knowledgeConfiguration } from "../../lib/knowledge/server";
 import { answerPortfolioQuestion, type PortfolioPipelineTrace } from "../../lib/knowledge/portfolio-assistant-service";
+import { contextualChunkText } from "../../lib/knowledge/chunks";
 import { judgeParagraph, JUDGE_PROMPT_VERSION } from "./judge";
 import {
   conflictSurfaced,
@@ -83,7 +84,7 @@ test("Portfolio Assistant live eval", async () => {
       if (useJudge) {
         for (const paragraph of answer.paragraphs) {
           try {
-            const verdict = await judgeParagraph(paragraph.text, paragraph.sourceReferences.map((s) => s.excerpt), configuration.geminiApiKey);
+            const verdict = await judgeParagraph(paragraph.text, paragraph.sourceReferences.map((s) => contextualChunkText(s.headingPath, s.excerpt)), configuration.geminiApiKey);
             if (verdict.verdict === "supported") supported += 1;
             else judgeNotes.push(`${verdict.verdict}: ${verdict.unsupportedClaims.join("; ")}`);
           } catch {
